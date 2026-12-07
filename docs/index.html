@@ -140,6 +140,13 @@ tr.detail td { background: var(--surface-2); padding: 8px 10px 12px; }
 .lvl-name { font-weight: 600; color: var(--text-primary); }
 .levels-tbl td, .levels-tbl th { cursor: default; position: static; }
 .levels-tbl tr.active td { background: var(--surface-2); font-weight: 600; }
+#studies th { cursor: default; }
+#studies td { vertical-align: middle; }
+.strip { display: block; width: 240px; height: 22px; overflow: visible; }
+.strip line { stroke: var(--border); }
+.strip .rng { stroke: var(--s1); stroke-opacity: 0.35; stroke-width: 4; stroke-linecap: round; }
+.strip circle { fill: var(--s1); stroke: var(--surface-1); stroke-width: 1; }
+.strip text { fill: var(--text-muted); font-size: 9.5px; }
 @media (max-width: 860px) {
   .hero { grid-template-columns: 1fr 1fr; }
   .tile.main { grid-column: 1 / -1; }
@@ -240,6 +247,20 @@ tr.detail td { background: var(--surface-2); padding: 8px 10px 12px; }
       <p class="desc">Number of sets under each definition as the minimum required span between the lowest and highest temperature increases.</p>
       <div class="legend" id="sweepLegend"></div>
       <div class="chart" id="sweep"></div>
+    </div>
+
+    <h3 class="section-title">The deepest temperature series</h3>
+
+    <div class="card full">
+      <div class="card-head">
+        <div>
+          <h2>Studies with the most temperatures · <span class="method-name"></span></h2>
+          <p class="desc">One row per study (entries grouped by protein and primary citation), regardless of the definition selected above. Dots mark each temperature on a −20 to 121 °C scale. Complexes counts distinct bound-ligand states (apo counts as one; additives ignored) and how many were themselves collected at 2 or more temperatures; hover for the list. Sorted by number of temperatures, then span.</p>
+        </div>
+        <div class="seg" id="studiesSeg"><button data-v="3">3+ temperatures</button><button data-v="4">4+</button><button data-v="5">5+</button></div>
+      </div>
+      <div class="table-wrap" style="max-height:none"><table id="studies"></table></div>
+      <div class="note" id="studiesNote"></div>
     </div>
 
     <h3 class="section-title">Explore the data</h3>
@@ -734,7 +755,70 @@ tr.detail td { background: var(--surface-2); padding: 8px 10px 12px; }
     <li><b>Caveats.</b> Depositors sometimes leave the temperature blank or enter °C in the Kelvin field, so some entries are missed or misclassified. Only ${pct(D.methods.em.summary.has_temp, D.methods.em.summary.method_total, 0)} of cryo-EM entries report a vitrification temperature, and different chamber temperatures are not always a deliberate temperature series. "Same protein" tolerates differences in the first and last 25 aligned residues (tags, linkers, truncations), so a mutation inside that region is not detected.</li>
     <li><b>Data.</b> <a href="multitemp_pdb.xlsx" download>multitemp_pdb.xlsx</a> lists every set at every level, every member entry with its set ID under each definition, and every in-window entry, with DOIs, PubMed IDs, ligands, resolutions and cell parameters.</li>`;
 
-  function renderAll() { renderHeader(); renderCharts(); renderTable(); renderMethods(); }
+  // ---------------------------------------------------------------- deepest series (one row per study)
+  let studiesMin = 3;
+  const sseg = document.getElementById("studiesSeg");
+  sseg.addEventListener("click", e => { const b = e.target.closest("button"); if (b) { studiesMin = +b.dataset.v; renderStudies(); } });
+  function strip(s) {
+    const W = 240, x = c => 6 + (c + 20) / 141 * (W - 12);
+    const tC = s.temps_K.map(t => Math.round(t - 273.15));
+    const ticks = [0, 37, 100].map(c => `<line x1="${x(c)}" x2="${x(c)}" y1="7" y2="15"/><text x="${x(c)}" y="22" text-anchor="middle">${c}</text>`).join("");
+    return `<svg class="strip" viewBox="0 0 ${W} 22" role="img" aria-label="${tC.join(", ")} °C">
+      <line x1="${x(-20)}" x2="${x(121)}" y1="11" y2="11"/>${ticks}
+      <line class="rng" x1="${x(tC[0])}" x2="${x(tC[tC.length - 1])}" y1="11" y2="11"/>
+      ${tC.map(c => `<circle cx="${x(c)}" cy="11" r="3.2"><title>${c} °C</title></circle>`).join("")}</svg>`;
+  }
+  // distinct bound-ligand states in a set, each with the temperatures it was collected at
+  function complexes(s) {
+    const g = new Map();
+    s.entries.forEach(id => {
+      const m = M.members[id]; if (!m) return;
+      const key = [...m.ligands].sort().join(" + ") || "apo";
+      if (!g.has(key)) g.set(key, new Set());
+      m.temps_in_range_K.forEach(t => g.get(key).add(Math.round(t)));
+    });
+    return [...g].map(([name, t]) => ({ name, temps: [...t].sort((a, b) => a - b) }))
+      .sort((a, b) => b.temps.length - a.temps.length || a.name.localeCompare(b.name));
+  }
+  function renderStudies() {
+    const T = TEXT[method];
+    sseg.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.v === studiesMin));
+    const all = setsFor("paper");
+    const rows = all.filter(s => s.n_temps >= studiesMin).sort((a, b) => b.n_temps - a.n_temps || b.span_K - a.span_K);
+    const cols = ["Temps", "Protein", "Temperatures (°C)", "Range", "Entries", "Complexes", "Study", "Journal"];
+    const colTip = { 5: "Distinct bound-ligand states (apo counts as one; additives ignored). Second line: how many of them were themselves collected at 2 or more temperatures." };
+    document.getElementById("studies").innerHTML =
+      `<thead><tr>${cols.map((c, i) => `<th class="${[0, 3, 4, 5].includes(i) ? "num" : ""}"${colTip[i] ? ` title="${colTip[i]}"` : ""}>${c}${colTip[i] ? " ⓘ" : ""}</th>`).join("")}</tr></thead><tbody>` +
+      rows.map(s => {
+        const cx = complexes(s);
+        const cxList = cx.map(c => `${c.name}: ${c.temps.map(t => Math.round(t - 273.15)).join(", ")} °C`).join("\n");
+        const nMulti = cx.filter(c => c.temps.length >= 2).length;
+        const yr = s.first_year === s.last_year ? s.first_year : `${s.first_year}–${s.last_year}`;
+        const who = `${esc((s.first_author || "–").split(",")[0])} ${yr}`;
+        const study = s.dois[0] ? `<a href="https://doi.org/${esc(s.dois[0])}" target="_blank" rel="noopener" title="${esc(s.citation)}">${who}</a>`
+                                : `<span title="${esc(s.citation)}">${who}</span> <span class="count">no DOI</span>`;
+        return `<tr><td class="num"><b>${s.n_temps}</b></td><td>${esc(s.protein)}<div class="count">${esc(s.organism)}</div></td>
+          <td>${strip(s)}</td><td class="num" style="white-space:nowrap">${s.t_min_C} to ${s.t_max_C}</td><td class="num">${s.n_entries}</td>
+          <td class="num" title="${esc(cxList)}" style="cursor:help"><b>${cx.length}</b><div class="count" style="white-space:nowrap">${nMulti} at ≥ 2 T</div></td>
+          <td style="white-space:nowrap">${study}</td><td class="count">${esc(s.journal)}</td></tr>`;
+      }).join("") + (rows.length ? "" : `<tr><td colspan="${cols.length}" class="count">No studies at this threshold.</td></tr>`) + "</tbody>" +
+      (() => {
+        const ids = new Set(rows.flatMap(s => s.entries)), n = ids.size;
+        const cxN = rows.reduce((a, s) => a + complexes(s).length, 0);
+        const share = n ? `${(100 * n / S.all_pdb).toFixed(n / S.all_pdb < 0.001 ? 3 : 2)}% of all ${fmt(S.all_pdb)} PDB entries · about 1 in ${fmt(Math.round(S.all_pdb / n))}` : "";
+        return `<tfoot><tr style="background:var(--surface-2);font-weight:600">
+          <td class="num">${fmt(rows.length)}</td><td colspan="3">Total: ${fmt(rows.length)} of ${fmt(all.length)} multi-temperature studies used ${studiesMin}+ temperatures</td>
+          <td class="num">${fmt(n)}</td><td class="num">${fmt(cxN)}</td>
+          <td colspan="2" style="font-weight:600">${share}</td></tr></tfoot>`;
+      })();
+    document.getElementById("studiesNote").innerHTML =
+      `This list is as complete as the PDB's own metadata. A study is missed if some of its structures were deposited without a temperature or with a default value, ` +
+      `if its structures cite different papers, or if its temperatures fall outside −20 to 121 °C or span less than ${P.min_span_K} K. ` +
+      (view === "genuine" ? `${esc(T.stdName)} are excluded (checkbox at the top). ` : "") +
+      `Hover a study for its title; the full list of studies is in the spreadsheet's “Same paper” sheet.`;
+  }
+
+  function renderAll() { renderHeader(); renderCharts(); renderStudies(); renderTable(); renderMethods(); }
   renderAll();
   let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(renderCharts, 120); });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderCharts);
